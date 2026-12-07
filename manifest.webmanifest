@@ -1,0 +1,11 @@
+{
+  "name": "Mein persönlicher TextScanner",
+  "short_name": "TextScanner",
+  "description": "Fotos aufnehmen, Texte und MRZ-Daten automatisch erkennen",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f1f4f8",
+  "theme_color": "#14243a"
+}

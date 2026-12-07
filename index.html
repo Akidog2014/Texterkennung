@@ -1,0 +1,959 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14243a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="TextScanner">
+<link rel="manifest" href="./manifest.webmanifest">
+<title>TextScanner</title>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.2/jspdf.umd.min.js"></script>
+
+<style>
+* { box-sizing:border-box; }
+body {
+  margin:0; font-family:-apple-system,BlinkMacSystemFont,sans-serif;
+  background:#f1f4f8; color:#172337;
+  padding-bottom:env(safe-area-inset-bottom);
+}
+header {
+  background:#14243a; color:white; padding:25px 20px;
+  text-align:center; padding-top:calc(25px + env(safe-area-inset-top));
+}
+header h1 { margin:0 0 5px; font-size:27px; }
+header p { margin:0; color:#cbd5e1; font-size:14px; }
+main { max-width:620px; margin:auto; padding:17px; }
+.panel {
+  background:white; border-radius:17px; padding:18px;
+  margin-bottom:16px; box-shadow:0 3px 14px #1723370c;
+}
+h3 { margin:0 0 14px; }
+button,select { font:inherit; border-radius:11px; padding:13px; }
+button {
+  border:0; background:#246fe5; color:white;
+  font-weight:600; cursor:pointer;
+}
+button:disabled { opacity:.5; cursor:not-allowed; }
+.camera {
+  display:block; width:100%; text-align:center; padding:19px;
+  background:#246fe5; color:white; border-radius:12px; font-weight:600;
+}
+input[type=file] { display:none; }
+#preview {
+  width:100%; max-height:300px; object-fit:contain;
+  margin-top:12px; border-radius:10px; display:none;
+}
+select {
+  width:100%; border:1px solid #d5dce5; background:white; margin:8px 0;
+}
+textarea {
+  width:100%; min-height:250px; padding:13px;
+  border:1px solid #d5dce5; border-radius:12px;
+  font:16px/1.5 -apple-system,sans-serif; resize:vertical;
+}
+.progress {
+  height:8px; background:#e5eaf1; border-radius:10px;
+  overflow:hidden; margin:12px 0;
+}
+#bar { height:100%; width:0%; background:#246fe5; transition:width .2s; }
+.actions {
+  display:grid; grid-template-columns:1fr 1fr;
+  gap:9px; margin-top:12px;
+}
+.secondary { background:#e8eef7; color:#172337; }
+.danger { background:#fee2e2; color:#991b1b; }
+.history-item { border-top:1px solid #e5eaf1; padding:14px 0; }
+.history-title { font-weight:600; overflow-wrap:anywhere; }
+.history-date { font-size:12px; color:#64748b; margin:5px 0; }
+.history-preview {
+  font-size:13px; color:#64748b; overflow-wrap:anywhere; margin-bottom:9px;
+}
+#status, #mrzStatus { color:#64748b; font-size:14px; line-height:1.5; }
+.small-note { color:#64748b; font-size:12px; line-height:1.5; }
+.mrz-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+.mrz-field {
+  min-width:0; padding:11px; border:1px solid #e5eaf1;
+  border-radius:10px; background:#fbfcfe;
+}
+.mrz-field.full { grid-column:1 / -1; }
+.mrz-label {
+  display:block; color:#64748b; font-size:11px;
+  margin-bottom:5px; text-transform:uppercase; letter-spacing:.04em;
+}
+.mrz-value { display:block; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.check-ok { color:#15803d; }
+.check-bad { color:#b91c1c; }
+.hidden { display:none !important; }
+footer { text-align:center; color:#94a3b8; padding:12px; font-size:12px; }
+@media (max-width:380px) { .mrz-grid { grid-template-columns:1fr; } }
+</style>
+</head>
+
+<body>
+<header>
+  <h1>📄 TextScanner</h1>
+  <p>Fotografieren. Erkennen. Fertig.</p>
+</header>
+
+<main>
+<section class="panel">
+  <h3>📷 Dokument fotografieren</h3>
+  <label class="camera" for="photo">Kamera öffnen / Bild auswählen</label>
+  <input id="photo" type="file" accept="image/*" capture="environment">
+  <img id="preview" alt="Foto-Vorschau">
+  <p class="small-note">
+    Nach der Aufnahme starten die normale Texterkennung und die zusätzliche MRZ-Erkennung automatisch.
+    Für die MRZ-Erkennung sollte der maschinenlesbare Bereich unten vollständig und scharf fotografiert sein.
+  </p>
+</section>
+
+<section class="panel">
+  <h3>🌍 Erkennungssprache</h3>
+  <select id="language">
+    <option value="deu">Deutsch</option>
+    <option value="fra">Französisch</option>
+    <option value="ita">Italienisch</option>
+    <option value="eng">Englisch</option>
+    <option value="deu+fra+ita+eng">Mehrsprachig</option>
+  </select>
+  <p id="status">Bereit für deinen ersten Scan.</p>
+  <div class="progress"><div id="bar"></div></div>
+</section>
+
+<section class="panel" id="mrzPanel">
+  <h3>🛂 Erkannte Ausweisdaten (MRZ)</h3>
+  <p id="mrzStatus">Noch keine MRZ-Daten erkannt.</p>
+  <div id="mrzFields" class="mrz-grid"></div>
+  <p class="small-note">
+    Die Prüfziffernkontrolle prüft die formale MRZ-Konsistenz. Sie bestätigt weder die Echtheit
+    des Dokuments noch die Identität der Person.
+  </p>
+</section>
+
+<section class="panel">
+  <h3>📝 Erkannter Text</h3>
+  <textarea id="result" placeholder="Hier erscheint der erkannte Text. Du kannst ihn direkt bearbeiten."></textarea>
+  <div class="actions">
+    <button class="secondary" id="copy">📋 Kopieren</button>
+    <button class="secondary" id="share">↗ Teilen</button>
+    <button class="secondary" id="txt">TXT speichern</button>
+    <button class="secondary" id="pdf">PDF erstellen</button>
+  </div>
+  <button id="save" class="secondary" style="width:100%;margin-top:10px">
+    💾 Änderungen in Historie speichern
+  </button>
+</section>
+
+<section class="panel">
+  <h3>📚 Meine Scan-Historie</h3>
+  <div id="history">Historie wird geladen ...</div>
+</section>
+</main>
+
+<footer>TextScanner – Deine persönliche OCR-Web-App</footer>
+
+<script>
+"use strict";
+
+const photo = document.getElementById("photo");
+const preview = document.getElementById("preview");
+const result = document.getElementById("result");
+const statusText = document.getElementById("status");
+const bar = document.getElementById("bar");
+const language = document.getElementById("language");
+const mrzStatus = document.getElementById("mrzStatus");
+const mrzFields = document.getElementById("mrzFields");
+
+let worker = null;
+let workerLanguage = "";
+let currentScanId = null;
+let currentMRZ = null;
+let previewURL = null;
+let busy = false;
+
+function status(message) { statusText.textContent = message; }
+function setProgress(value) {
+  bar.style.width = Math.max(0, Math.min(100, value)) + "%";
+}
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("TextScannerDB", 1);
+    request.onupgradeneeded = () => {
+      const db = request.result;
+      if (!db.objectStoreNames.contains("scans")) {
+        db.createObjectStore("scans", { keyPath:"id", autoIncrement:true });
+      }
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function saveScan(text, id = null, mrz = currentMRZ) {
+  const db = await openDB();
+  const tx = db.transaction("scans", "readwrite");
+  const store = tx.objectStore("scans");
+
+  const record = {
+    text,
+    mrz: mrz || null,
+    title:"Scan vom " + new Date().toLocaleDateString("de-CH"),
+    date:new Date().toISOString()
+  };
+
+  if (id !== null) {
+    const oldRecord = await new Promise((resolve, reject) => {
+      const request = store.get(id);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    if (oldRecord) {
+      record.id = id;
+      record.title = oldRecord.title;
+      record.date = oldRecord.date;
+      if (mrz === undefined) record.mrz = oldRecord.mrz || null;
+    }
+  }
+
+  store.put(record);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error("Speichern abgebrochen"));
+  });
+  db.close();
+  await loadHistory();
+}
+
+async function loadHistory() {
+  const db = await openDB();
+  const tx = db.transaction("scans", "readonly");
+  const request = tx.objectStore("scans").getAll();
+  const items = await new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result.reverse());
+    request.onerror = () => reject(request.error);
+  });
+  db.close();
+
+  const container = document.getElementById("history");
+  container.replaceChildren();
+
+  if (!items.length) {
+    container.textContent = "Noch keine gespeicherten Scans.";
+    return;
+  }
+
+  items.forEach(item => {
+    const entry = document.createElement("div");
+    entry.className = "history-item";
+
+    const title = document.createElement("div");
+    title.className = "history-title";
+    title.textContent = item.title;
+
+    const date = document.createElement("div");
+    date.className = "history-date";
+    date.textContent = new Date(item.date).toLocaleString("de-CH");
+
+    const snippet = document.createElement("div");
+    snippet.className = "history-preview";
+    snippet.textContent = (item.text || "").slice(0, 130);
+
+    const actions = document.createElement("div");
+    actions.className = "actions";
+
+    const open = document.createElement("button");
+    open.className = "secondary";
+    open.textContent = "Öffnen";
+    open.onclick = () => {
+      result.value = item.text || "";
+      currentScanId = item.id;
+      currentMRZ = item.mrz || null;
+      renderMRZ(currentMRZ);
+      status("Scan geladen.");
+      window.scrollTo({top:0, behavior:"smooth"});
+    };
+
+    const rename = document.createElement("button");
+    rename.className = "secondary";
+    rename.textContent = "Umbenennen";
+    rename.onclick = () => renameScan(item.id, item.title);
+
+    const remove = document.createElement("button");
+    remove.className = "danger";
+    remove.textContent = "Löschen";
+    remove.onclick = () => {
+      if (confirm("Diesen Scan wirklich löschen?")) deleteScan(item.id);
+    };
+
+    actions.append(open, rename, remove);
+    entry.append(title, date, snippet, actions);
+    container.append(entry);
+  });
+}
+
+async function renameScan(id, oldTitle) {
+  const newTitle = prompt("Neuer Name:", oldTitle);
+  if (!newTitle || !newTitle.trim()) return;
+
+  const db = await openDB();
+  const tx = db.transaction("scans", "readwrite");
+  const store = tx.objectStore("scans");
+  const item = await new Promise((resolve, reject) => {
+    const request = store.get(id);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  if (item) {
+    item.title = newTitle.trim();
+    store.put(item);
+  }
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+  await loadHistory();
+}
+
+async function deleteScan(id) {
+  const db = await openDB();
+  const tx = db.transaction("scans", "readwrite");
+  tx.objectStore("scans").delete(id);
+  await new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+  db.close();
+
+  if (currentScanId === id) {
+    currentScanId = null;
+    currentMRZ = null;
+    renderMRZ(null);
+  }
+  await loadHistory();
+}
+
+async function getWorker() {
+  const lang = language.value;
+  if (worker && workerLanguage === lang) return worker;
+  if (worker) {
+    await worker.terminate();
+    worker = null;
+  }
+
+  status("Sprachdaten werden geladen ...");
+  setProgress(0);
+  worker = await Tesseract.createWorker(lang, 1, {
+    logger: message => {
+      if (message.status === "recognizing text") {
+        const percentage = Math.round(message.progress * 100);
+        setProgress(percentage);
+        status("Texterkennung: " + percentage + "%");
+      }
+    }
+  });
+  workerLanguage = lang;
+  return worker;
+}
+
+async function preprocessImage(file) {
+  const bitmap = await createImageBitmap(file);
+  const maxWidth = 2400;
+  const scale = Math.min(1, maxWidth / bitmap.width);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const ctx = canvas.getContext("2d", {willReadFrequently:true});
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const pixels = imageData.data;
+  for (let i = 0; i < pixels.length; i += 4) {
+    const gray = 0.299*pixels[i] + 0.587*pixels[i+1] + 0.114*pixels[i+2];
+    const adjusted = Math.max(0, Math.min(255, (gray - 128)*1.25 + 128));
+    pixels[i] = adjusted;
+    pixels[i+1] = adjusted;
+    pixels[i+2] = adjusted;
+  }
+  ctx.putImageData(imageData, 0, 0);
+  bitmap.close();
+  return canvas;
+}
+
+/*
+ * MRZ-Bild: Der untere Dokumentbereich wird separat ausgeschnitten,
+ * vergrößert und kontrastverstärkt. Die MRZ-Zeichenmenge wird beim
+ * zweiten Tesseract-Durchlauf auf A-Z, 0-9 und < beschränkt.
+ */
+async function preprocessMRZ(file) {
+  const bitmap = await createImageBitmap(file);
+
+  // Die MRZ befindet sich meistens im unteren Dokumentbereich.
+  // Etwas mehr vom Dokument aufnehmen, damit keine Zeile abgeschnitten wird.
+  const cropY = Math.floor(bitmap.height * 0.38);
+  const cropHeight = bitmap.height - cropY;
+
+  const scale = Math.min(
+    3,
+    Math.max(2, 2400 / bitmap.width)
+  );
+
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(cropHeight * scale);
+
+  const ctx = canvas.getContext("2d", {
+    willReadFrequently:true
+  });
+
+  ctx.drawImage(
+    bitmap,
+    0, cropY,
+    bitmap.width, cropHeight,
+    0, 0,
+    canvas.width, canvas.height
+  );
+
+  const imageData = ctx.getImageData(
+    0, 0,
+    canvas.width, canvas.height
+  );
+
+  const pixels = imageData.data;
+
+  for (let i = 0; i < pixels.length; i += 4) {
+    const gray =
+      0.299 * pixels[i] +
+      0.587 * pixels[i+1] +
+      0.114 * pixels[i+2];
+
+    const contrast = Math.max(
+      0,
+      Math.min(255, (gray - 128) * 1.8 + 128)
+    );
+
+    pixels[i] = contrast;
+    pixels[i+1] = contrast;
+    pixels[i+2] = contrast;
+  }
+
+  ctx.putImageData(imageData, 0, 0);
+  bitmap.close();
+
+  return canvas;
+}
+function cleanMRZLine(line) {
+  return String(line || "")
+    .toUpperCase()
+    .replace(/«|‹|〈|＜/g, "<")
+    .replace(/[ \t\r\n]/g, "")
+    .replace(/[^A-Z0-9<]/g, "");
+}
+
+function normalizeMRZLines(rawText) {
+  return rawText.split(/\r?\n/)
+    .map(cleanMRZLine)
+    .filter(line => line.length >= 20);
+}
+
+function repairMRZLine(line, targetLength) {
+  // Kleine OCR-Längenabweichungen korrigieren; die Prüfziffern entscheiden
+  // anschließend, ob die Interpretation plausibel ist.
+  if (line.length > targetLength && line.length <= targetLength + 2) {
+    return line.slice(0, targetLength);
+  }
+  if (line.length < targetLength && line.length >= targetLength - 2) {
+    return line.padEnd(targetLength, "<");
+  }
+  return line;
+}
+
+function findMRZCandidate(rawText) {
+  const lines = normalizeMRZLines(rawText);
+  const candidates = [];
+
+  function addCandidate(type, rawLines, length) {
+    const fixed = rawLines.map(line =>
+      repairMRZLine(line, length)
+    );
+
+    if (fixed.some(line => line.length !== length)) {
+      return;
+    }
+
+    const parsed = parseMRZ({
+      type,
+      lines:fixed
+    });
+
+    if (!parsed) return;
+
+    const hasNames = fixed.some(line =>
+      line.includes("<<")
+    );
+
+    const score =
+      parsed.validChecks * 15 +
+      (hasNames ? 10 : 0) +
+      (parsed.surname ? 5 : 0) +
+      (parsed.givenNames ? 5 : 0) +
+      (parsed.birthDate && parsed.birthDate !== "Nicht erkannt" ? 5 : 0);
+
+    candidates.push({
+      type,
+      lines:fixed,
+      parsed,
+      score
+    });
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+
+    // TD1: Identitätskarte, drei Zeilen à 30 Zeichen
+    if (i + 2 < lines.length) {
+      addCandidate(
+        "TD1",
+        lines.slice(i, i + 3),
+        30
+      );
+    }
+
+    // TD2: zwei Zeilen à 36 Zeichen
+    if (i + 1 < lines.length) {
+      addCandidate(
+        "TD2",
+        lines.slice(i, i + 2),
+        36
+      );
+
+      // TD3: Reisepass, zwei Zeilen à 44 Zeichen
+      addCandidate(
+        "TD3",
+        lines.slice(i, i + 2),
+        44
+      );
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+
+  const best = candidates[0];
+
+  if (!best || best.score < 20 || best.parsed.validChecks < 1) {
+    return null;
+  }
+
+  return best;
+}
+
+function mrzCharValue(char) {
+  if (char === "<") return 0;
+  if (char >= "0" && char <= "9") return Number(char);
+  if (char >= "A" && char <= "Z") return char.charCodeAt(0) - 55;
+  return 0;
+}
+
+function calculateCheckDigit(value) {
+  const weights = [7,3,1];
+  let sum = 0;
+  for (let i = 0; i < value.length; i++) {
+    sum += mrzCharValue(value[i]) * weights[i % 3];
+  }
+  return String(sum % 10);
+}
+
+function checkDigit(value, digit) {
+  return /^[0-9]$/.test(digit) && calculateCheckDigit(value) === digit;
+}
+
+function decodeDate(yyMMdd, kind) {
+  if (!/^\d{6}$/.test(yyMMdd)) return yyMMdd || "Nicht erkannt";
+  const yy = Number(yyMMdd.slice(0,2));
+  const mm = Number(yyMMdd.slice(2,4));
+  const dd = Number(yyMMdd.slice(4,6));
+  let year;
+
+  if (kind === "birth") {
+    const currentYY = new Date().getFullYear() % 100;
+    year = yy > currentYY ? 1900 + yy : 2000 + yy;
+  } else {
+    year = 2000 + yy;
+  }
+
+  const date = new Date(Date.UTC(year, mm - 1, dd));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== mm - 1 || date.getUTCDate() !== dd) {
+    return yyMMdd;
+  }
+  return new Intl.DateTimeFormat("de-CH", {
+    day:"2-digit", month:"2-digit", year:"numeric", timeZone:"UTC"
+  }).format(date);
+}
+
+function decodeNames(field) {
+  const parts = field.split("<<");
+  const surname = (parts[0] || "").replace(/</g, " ").trim();
+  const given = (parts.slice(1).join(" ") || "").replace(/</g, " ").trim();
+  return {surname, given};
+}
+
+function parseMRZ(candidate) {
+  const lines = candidate.lines;
+  let data = {};
+  let checks = [];
+
+  if (candidate.type === "TD3") {
+    const [l1,l2] = lines;
+    const names = decodeNames(l1.slice(5,44));
+    checks = [
+      checkDigit(l2.slice(0,9), l2[9]),
+      checkDigit(l2.slice(13,19), l2[19]),
+      checkDigit(l2.slice(21,27), l2[27]),
+      l2[42] === "<" || checkDigit(l2.slice(28,42), l2[42]),
+      checkDigit(l2.slice(0,10) + l2.slice(13,20) + l2.slice(21,43), l2[43])
+    ];
+    data = {
+      documentType:"Reisepass (TD3)",
+      documentNumber:l2.slice(0,9).replace(/</g,"").trim(),
+      nationality:l2.slice(10,13),
+      birthDate:decodeDate(l2.slice(13,19),"birth"),
+      sex:decodeSex(l2[20]),
+      expiryDate:decodeDate(l2.slice(21,27),"expiry"),
+      surname:names.surname, givenNames:names.given
+    };
+  } else if (candidate.type === "TD2") {
+    const [l1,l2] = lines;
+    const names = decodeNames(l1.slice(5,36));
+    checks = [
+      checkDigit(l2.slice(0,9), l2[9]),
+      checkDigit(l2.slice(13,19), l2[19]),
+      checkDigit(l2.slice(21,27), l2[27]),
+      checkDigit(l2.slice(0,10) + l2.slice(13,20) + l2.slice(21,35), l2[35])
+    ];
+    data = {
+      documentType:"Ausweis/Reisedokument (TD2)",
+      documentNumber:l2.slice(0,9).replace(/</g,"").trim(),
+      nationality:l2.slice(10,13),
+      birthDate:decodeDate(l2.slice(13,19),"birth"),
+      sex:decodeSex(l2[20]),
+      expiryDate:decodeDate(l2.slice(21,27),"expiry"),
+      surname:names.surname, givenNames:names.given
+    };
+  } else {
+    const [l1,l2,l3] = lines;
+    const names = decodeNames(l3);
+    checks = [
+      checkDigit(l1.slice(5,14), l1[14]),
+      checkDigit(l2.slice(0,6), l2[6]),
+      checkDigit(l2.slice(8,14), l2[14]),
+      checkDigit(l1.slice(5,30) + l2.slice(0,7) + l2.slice(8,15) + l2.slice(18,29), l2[29])
+    ];
+    data = {
+      documentType:"ID-Karte (TD1)",
+      documentNumber:l1.slice(5,14).replace(/</g,"").trim(),
+      nationality:l2.slice(15,18),
+      birthDate:decodeDate(l2.slice(0,6),"birth"),
+      sex:decodeSex(l2[7]),
+      expiryDate:decodeDate(l2.slice(8,14),"expiry"),
+      surname:names.surname, givenNames:names.given
+    };
+  }
+
+  data.mrzLines = lines;
+  data.checks = checks;
+  data.validChecks = checks.filter(Boolean).length;
+  data.totalChecks = checks.length;
+  data.checksValid = checks.every(Boolean);
+  return data;
+}
+
+function decodeSex(value) {
+  if (value === "M") return "Männlich";
+  if (value === "F") return "Weiblich";
+  if (value === "<") return "Nicht angegeben";
+  return value || "Nicht erkannt";
+}
+
+function addMRZField(label, value, full = false) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "mrz-field" + (full ? " full" : "");
+  const labelEl = document.createElement("span");
+  labelEl.className = "mrz-label";
+  labelEl.textContent = label;
+  const valueEl = document.createElement("span");
+  valueEl.className = "mrz-value";
+  valueEl.textContent = value || "Nicht erkannt";
+  wrapper.append(labelEl, valueEl);
+  mrzFields.append(wrapper);
+}
+
+function renderMRZ(data) {
+  mrzFields.replaceChildren();
+  if (!data) {
+    mrzStatus.textContent = "Noch keine MRZ-Daten erkannt.";
+    return;
+  }
+
+  const checkText = data.checksValid
+    ? "Alle " + data.totalChecks + " Prüfziffern gültig."
+    : data.validChecks + " von " + data.totalChecks + " Prüfziffern gültig. Bitte Daten kontrollieren.";
+  mrzStatus.textContent = data.documentType + " · " + checkText;
+  mrzStatus.className = data.checksValid ? "check-ok" : "check-bad";
+
+  addMRZField("Dokumenttyp", data.documentType);
+  addMRZField("Dokumentennummer", data.documentNumber);
+  addMRZField("Familienname", data.surname);
+  addMRZField("Vorname(n)", data.givenNames);
+  addMRZField("Geburtsdatum", data.birthDate);
+  addMRZField("Geschlecht", data.sex);
+  addMRZField("Staatsangehörigkeit", data.nationality);
+  addMRZField("Ablaufdatum", data.expiryDate);
+}
+
+async function recognizeMRZ(file, ocrWorker) {
+  mrzStatus.className = "";
+  mrzStatus.textContent =
+    "MRZ-Bereich wird analysiert ...";
+
+  try {
+    const mrzImage = await preprocessMRZ(file);
+
+    let candidate = null;
+
+    // Erster Durchlauf: zusammenhängender Textblock
+    await ocrWorker.setParameters({
+      tessedit_char_whitelist:
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+      tessedit_pageseg_mode:
+        Tesseract.PSM.SINGLE_BLOCK
+    });
+
+    let response = await ocrWorker.recognize(mrzImage);
+
+    candidate = findMRZCandidate(
+      response.data.text || ""
+    );
+
+    // Zweiter Durchlauf: einzelne Textbereiche suchen
+    if (!candidate) {
+      mrzStatus.textContent =
+        "Zweiter Erkennungsversuch ...";
+
+      await ocrWorker.setParameters({
+        tessedit_char_whitelist:
+          "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+        tessedit_pageseg_mode:
+          Tesseract.PSM.SPARSE_TEXT
+      });
+
+      response = await ocrWorker.recognize(mrzImage);
+
+      candidate = findMRZCandidate(
+        response.data.text || ""
+      );
+    }
+
+    // OCR-Einstellungen zurücksetzen
+    await ocrWorker.setParameters({
+      tessedit_char_whitelist:
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:!?'-()",
+      tessedit_pageseg_mode:
+        Tesseract.PSM.AUTO
+    });
+
+    if (!candidate) {
+      currentMRZ = null;
+      renderMRZ(null);
+
+      mrzStatus.textContent =
+        "Keine eindeutige MRZ gefunden. Bitte fotografiere den unteren Bereich des Ausweises oder Passes erneut.";
+
+      return null;
+    }
+
+    currentMRZ = candidate.parsed;
+
+    renderMRZ(currentMRZ);
+
+    return currentMRZ;
+
+  } catch (error) {
+    console.error("MRZ-Erkennung:", error);
+
+    try {
+      await ocrWorker.setParameters({
+        tessedit_char_whitelist:"",
+        tessedit_pageseg_mode:Tesseract.PSM.AUTO
+      });
+    } catch (_) {}
+
+    currentMRZ = null;
+    renderMRZ(null);
+
+    mrzStatus.textContent =
+      "MRZ-Erkennung fehlgeschlagen. Der normale Textscan wurde trotzdem ausgeführt.";
+
+    return null;
+  }
+}
+
+photo.addEventListener("change", async () => {
+  const file = photo.files[0];
+  if (!file) return;
+
+  if (!file.type.startsWith("image/")) {
+    status("Bitte eine Bilddatei auswählen.");
+    return;
+  }
+  if (busy) return;
+  busy = true;
+
+  if (previewURL) URL.revokeObjectURL(previewURL);
+  previewURL = URL.createObjectURL(file);
+  preview.src = previewURL;
+  preview.style.display = "block";
+
+  result.value = "";
+  currentScanId = null;
+  currentMRZ = null;
+  renderMRZ(null);
+  setProgress(0);
+
+  try {
+    status("Foto wird optimiert ...");
+    const optimizedImage = await preprocessImage(file);
+    const ocr = await getWorker();
+
+    status("Gesamter Dokumenttext wird erkannt ...");
+    const response = await ocr.recognize(optimizedImage);
+    const recognizedText = response.data.text.trim();
+    result.value = recognizedText;
+
+    status("Zusätzliche MRZ-Erkennung läuft ...");
+    const mrzData = await recognizeMRZ(file, ocr);
+
+    if (recognizedText || mrzData) {
+      status("Texterkennung abgeschlossen.");
+      await saveScan(recognizedText, null, mrzData);
+      status("Text und MRZ-Ergebnis wurden gespeichert.");
+      setProgress(100);
+    } else {
+      status("Kein Text erkannt. Bitte neues Foto versuchen.");
+    }
+  } catch (error) {
+    console.error(error);
+    status("Fehler bei der Erkennung. Bitte erneut versuchen.");
+  } finally {
+    busy = false;
+    photo.value = "";
+  }
+});
+
+document.getElementById("save").onclick = async () => {
+  if (!result.value.trim() && !currentMRZ) {
+    status("Kein Text und keine MRZ-Daten zum Speichern vorhanden.");
+    return;
+  }
+  try {
+    await saveScan(result.value, currentScanId, currentMRZ);
+    status("Änderungen wurden gespeichert.");
+  } catch (error) {
+    console.error(error);
+    status("Speichern fehlgeschlagen.");
+  }
+};
+
+document.getElementById("copy").onclick = async () => {
+  if (!result.value) { status("Kein Text vorhanden."); return; }
+  try {
+    await navigator.clipboard.writeText(result.value);
+    status("Text wurde kopiert.");
+  } catch (error) {
+    status("Kopieren nicht möglich. Bitte HTTPS verwenden.");
+  }
+};
+
+document.getElementById("share").onclick = async () => {
+  if (!result.value.trim()) { status("Kein Text zum Teilen vorhanden."); return; }
+  try {
+    if (navigator.share) {
+      await navigator.share({title:"TextScanner", text:result.value});
+    } else {
+      await navigator.clipboard.writeText(result.value);
+      status("Text wurde kopiert.");
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") status("Teilen nicht möglich.");
+  }
+};
+
+function download(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
+document.getElementById("txt").onclick = () => {
+  if (!result.value.trim()) { status("Kein Text vorhanden."); return; }
+  const blob = new Blob(["\uFEFF", result.value], {type:"text/plain;charset=utf-8"});
+  download(blob, "TextScanner.txt");
+  status("TXT-Datei erstellt.");
+};
+
+document.getElementById("pdf").onclick = () => {
+  if (!result.value.trim()) { status("Kein Text für PDF vorhanden."); return; }
+  try {
+    const {jsPDF} = window.jspdf;
+    const pdf = new jsPDF({orientation:"portrait", unit:"mm", format:"a4"});
+    const pageWidth = 210, pageHeight = 297, margin = 20;
+    const usableWidth = pageWidth - margin * 2;
+
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(19);
+    pdf.text("TextScanner", margin, 22);
+    pdf.setFont("helvetica", "normal");
+    pdf.setFontSize(9);
+    pdf.setTextColor(110);
+    pdf.text(new Date().toLocaleDateString("de-CH"), margin, 30);
+    pdf.setDrawColor(210);
+    pdf.line(margin, 35, pageWidth - margin, 35);
+    pdf.setTextColor(30);
+    pdf.setFontSize(11);
+
+    const lines = pdf.splitTextToSize(result.value, usableWidth);
+    let y = 45;
+    lines.forEach(line => {
+      if (y > pageHeight - margin) { pdf.addPage(); y = margin; }
+      pdf.text(line, margin, y);
+      y += 6;
+    });
+    pdf.save("TextScanner.pdf");
+    status("PDF wurde erstellt.");
+  } catch (error) {
+    console.error(error);
+    status("PDF konnte nicht erstellt werden.");
+  }
+};
+
+loadHistory().catch(error => {
+  console.error(error);
+  status("Datenbank konnte nicht geöffnet werden.");
+});
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js")
+    .catch(error => console.error("Service Worker:", error));
+}
+</script>
+</body>
+</html>
