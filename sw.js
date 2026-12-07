@@ -1,4 +1,4 @@
-const CACHE_NAME = "textscanner-v5";
+const CACHE_NAME = "textscanner-v6";
 
 const FILES = [
   "./",
