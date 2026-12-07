@@ -85,17 +85,6 @@ textarea {
   margin-bottom:5px; text-transform:uppercase; letter-spacing:.04em;
 }
 .mrz-value { display:block; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
-.front-field { min-width:0; }
-.front-field label {
-  display:block; color:#64748b; font-size:11px;
-  margin-bottom:5px; text-transform:uppercase; letter-spacing:.04em;
-}
-.front-field input {
-  width:100%; min-width:0; padding:11px;
-  border:1px solid #d5dce5; border-radius:10px;
-  background:#fbfcfe; color:#172337; font:14px -apple-system,sans-serif;
-}
-
 .check-ok { color:#15803d; }
 .check-bad { color:#b91c1c; }
 .hidden { display:none !important; }
@@ -117,9 +106,8 @@ footer { text-align:center; color:#94a3b8; padding:12px; font-size:12px; }
   <input id="photo" type="file" accept="image/*" capture="environment">
   <img id="preview" alt="Foto-Vorschau">
   <p class="small-note">
-    Nach der Aufnahme starten die normale Texterkennung, die Erkennung der sichtbaren Angaben
-    und die zusätzliche MRZ-Erkennung automatisch. Für gute Ergebnisse das Dokument vollständig,
-    gerade und scharf fotografieren.
+    Nach der Aufnahme starten die normale Texterkennung und die zusätzliche MRZ-Erkennung automatisch.
+    Für die MRZ-Erkennung sollte der maschinenlesbare Bereich unten vollständig und scharf fotografiert sein.
   </p>
 </section>
 
@@ -143,16 +131,6 @@ footer { text-align:center; color:#94a3b8; padding:12px; font-size:12px; }
   <p class="small-note">
     Die Prüfziffernkontrolle prüft die formale MRZ-Konsistenz. Sie bestätigt weder die Echtheit
     des Dokuments noch die Identität der Person.
-  </p>
-</section>
-
-<section class="panel" id="frontPanel">
-  <h3>🪪 Schweizer ID – Vorderseite</h3>
-  <p id="frontStatus" class="small-note">Noch keine Angaben von der Vorderseite erkannt.</p>
-  <div id="frontFields" class="mrz-grid"></div>
-  <p class="small-note">
-    Die Felder sind Vorschläge aus der Texterkennung. Bitte kontrolliere und korrigiere sie.
-    Die Erkennung bestätigt weder die Echtheit des Dokuments noch die Identität der Person.
   </p>
 </section>
 
@@ -189,14 +167,11 @@ const bar = document.getElementById("bar");
 const language = document.getElementById("language");
 const mrzStatus = document.getElementById("mrzStatus");
 const mrzFields = document.getElementById("mrzFields");
-const frontStatus = document.getElementById("frontStatus");
-const frontFields = document.getElementById("frontFields");
 
 let worker = null;
 let workerLanguage = "";
 let currentScanId = null;
 let currentMRZ = null;
-let currentFront = null;
 let previewURL = null;
 let busy = false;
 
@@ -219,7 +194,7 @@ function openDB() {
   });
 }
 
-async function saveScan(text, id = null, mrz = currentMRZ, front = currentFront) {
+async function saveScan(text, id = null, mrz = currentMRZ) {
   const db = await openDB();
   const tx = db.transaction("scans", "readwrite");
   const store = tx.objectStore("scans");
@@ -227,7 +202,6 @@ async function saveScan(text, id = null, mrz = currentMRZ, front = currentFront)
   const record = {
     text,
     mrz: mrz || null,
-    front: front || null,
     title:"Scan vom " + new Date().toLocaleDateString("de-CH"),
     date:new Date().toISOString()
   };
@@ -243,7 +217,6 @@ async function saveScan(text, id = null, mrz = currentMRZ, front = currentFront)
       record.title = oldRecord.title;
       record.date = oldRecord.date;
       if (mrz === undefined) record.mrz = oldRecord.mrz || null;
-      if (front === undefined) record.front = oldRecord.front || null;
     }
   }
 
@@ -301,9 +274,7 @@ async function loadHistory() {
       result.value = item.text || "";
       currentScanId = item.id;
       currentMRZ = item.mrz || null;
-      currentFront = item.front || null;
       renderMRZ(currentMRZ);
-      renderFront(currentFront);
       status("Scan geladen.");
       window.scrollTo({top:0, behavior:"smooth"});
     };
@@ -391,36 +362,27 @@ async function getWorker() {
   return worker;
 }
 
-async function preprocessImage(file, mode = "gray") {
+async function preprocessImage(file) {
   const bitmap = await createImageBitmap(file);
-
-  // Kleine Fotos werden vergrössert, grosse Bilder nicht unnötig verkleinert.
-  const longestSide = Math.max(bitmap.width, bitmap.height);
-  const scale = Math.min(2.5, Math.max(1, 3600 / longestSide));
+  const maxWidth = 2400;
+  const scale = Math.min(1, maxWidth / bitmap.width);
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-
   const ctx = canvas.getContext("2d", {willReadFrequently:true});
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const pixels = imageData.data;
-
-  // Graustufen + moderate Kontrastanhebung. Der zweite Durchlauf nutzt
-  // zusätzlich eine Schwarz-Weiss-Version für kleine, kontrastarme Schrift.
   for (let i = 0; i < pixels.length; i += 4) {
     const gray = 0.299*pixels[i] + 0.587*pixels[i+1] + 0.114*pixels[i+2];
-    let adjusted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
-    if (mode === "binary") adjusted = adjusted < 168 ? 0 : 255;
+    const adjusted = Math.max(0, Math.min(255, (gray - 128)*1.25 + 128));
     pixels[i] = adjusted;
     pixels[i+1] = adjusted;
     pixels[i+2] = adjusted;
   }
   ctx.putImageData(imageData, 0, 0);
+  bitmap.close();
   return canvas;
 }
 
@@ -431,61 +393,34 @@ async function preprocessImage(file, mode = "gray") {
  */
 async function preprocessMRZ(file) {
   const bitmap = await createImageBitmap(file);
-
-  // Die MRZ befindet sich meistens im unteren Dokumentbereich.
-  // Etwas mehr vom Dokument aufnehmen, damit keine Zeile abgeschnitten wird.
-  const cropY = Math.floor(bitmap.height * 0.38);
-  const cropHeight = bitmap.height - cropY;
-
-  const scale = Math.min(
-    3,
-    Math.max(2, 2400 / bitmap.width)
-  );
+  const cropY = Math.floor(bitmap.height * 0.48);
+  const cropHeight = Math.max(1, bitmap.height - cropY);
+  const targetWidth = Math.min(3600, Math.max(bitmap.width * 2, 1800));
+  const scale = targetWidth / bitmap.width;
 
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(bitmap.width * scale);
   canvas.height = Math.round(cropHeight * scale);
-
-  const ctx = canvas.getContext("2d", {
-    willReadFrequently:true
-  });
-
+  const ctx = canvas.getContext("2d", {willReadFrequently:true});
   ctx.drawImage(
-    bitmap,
-    0, cropY,
-    bitmap.width, cropHeight,
-    0, 0,
-    canvas.width, canvas.height
+    bitmap, 0, cropY, bitmap.width, cropHeight,
+    0, 0, canvas.width, canvas.height
   );
 
-  const imageData = ctx.getImageData(
-    0, 0,
-    canvas.width, canvas.height
-  );
-
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const pixels = imageData.data;
-
   for (let i = 0; i < pixels.length; i += 4) {
-    const gray =
-      0.299 * pixels[i] +
-      0.587 * pixels[i+1] +
-      0.114 * pixels[i+2];
-
-    const contrast = Math.max(
-      0,
-      Math.min(255, (gray - 128) * 1.8 + 128)
-    );
-
+    const gray = 0.299*pixels[i] + 0.587*pixels[i+1] + 0.114*pixels[i+2];
+    const contrast = Math.max(0, Math.min(255, (gray - 128)*1.7 + 128));
     pixels[i] = contrast;
     pixels[i+1] = contrast;
     pixels[i+2] = contrast;
   }
-
   ctx.putImageData(imageData, 0, 0);
   bitmap.close();
-
   return canvas;
 }
+
 function cleanMRZLine(line) {
   return String(line || "")
     .toUpperCase()
@@ -516,78 +451,34 @@ function findMRZCandidate(rawText) {
   const lines = normalizeMRZLines(rawText);
   const candidates = [];
 
-  function addCandidate(type, rawLines, length) {
-    const fixed = rawLines.map(line =>
-      repairMRZLine(line, length)
-    );
-
-    if (fixed.some(line => line.length !== length)) {
-      return;
-    }
-
-    const parsed = parseMRZ({
-      type,
-      lines:fixed
-    });
-
-    if (!parsed) return;
-
-    const hasNames = fixed.some(line =>
-      line.includes("<<")
-    );
-
-    const score =
-      parsed.validChecks * 15 +
-      (hasNames ? 10 : 0) +
-      (parsed.surname ? 5 : 0) +
-      (parsed.givenNames ? 5 : 0) +
-      (parsed.birthDate && parsed.birthDate !== "Nicht erkannt" ? 5 : 0);
-
-    candidates.push({
-      type,
-      lines:fixed,
-      parsed,
-      score
-    });
-  }
-
   for (let i = 0; i < lines.length; i++) {
-
-    // TD1: Identitätskarte, drei Zeilen à 30 Zeichen
+    // Drei Zeilen TD1: 30 Zeichen pro Zeile
     if (i + 2 < lines.length) {
-      addCandidate(
-        "TD1",
-        lines.slice(i, i + 3),
-        30
-      );
+      const a = repairMRZLine(lines[i], 30);
+      const b = repairMRZLine(lines[i+1], 30);
+      const c = repairMRZLine(lines[i+2], 30);
+      if (a.length === 30 && b.length === 30 && c.length === 30) {
+        candidates.push({type:"TD1", lines:[a,b,c]});
+      }
     }
-
-    // TD2: zwei Zeilen à 36 Zeichen
+    // Zwei Zeilen TD2 (36) oder TD3 (44)
     if (i + 1 < lines.length) {
-      addCandidate(
-        "TD2",
-        lines.slice(i, i + 2),
-        36
-      );
-
-      // TD3: Reisepass, zwei Zeilen à 44 Zeichen
-      addCandidate(
-        "TD3",
-        lines.slice(i, i + 2),
-        44
-      );
+      for (const length of [36,44]) {
+        const a = repairMRZLine(lines[i], length);
+        const b = repairMRZLine(lines[i+1], length);
+        if (a.length === length && b.length === length) {
+          candidates.push({type:length === 44 ? "TD3" : "TD2", lines:[a,b]});
+        }
+      }
     }
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-
-  const best = candidates[0];
-
-  if (!best || best.score < 20 || best.parsed.validChecks < 1) {
-    return null;
+  // Bevorzuge Kandidaten mit gültigen Prüfziffern.
+  for (const candidate of candidates) {
+    candidate.parsed = parseMRZ(candidate);
+    if (candidate.parsed && candidate.parsed.validChecks > 0) return candidate;
   }
-
-  return best;
+  return candidates.length ? candidates[0] : null;
 }
 
 function mrzCharValue(char) {
@@ -753,231 +644,44 @@ function renderMRZ(data) {
   addMRZField("Ablaufdatum", data.expiryDate);
 }
 
-
-/*
- * Liest die normalen Textangaben einer Schweizer ID aus dem bereits
- * erkannten OCR-Text. Die Feldzuordnung ist bewusst vorsichtig:
- * Wenn keine passende Beschriftung gefunden wird, bleibt das Feld leer.
- */
-function normalizeFrontLine(line) {
-  return String(line || "")
-    .replace(/\s+/g, " ")
-    .replace(/[|]/g, "I")
-    .trim();
-}
-
-function extractLabeledValue(lines, labels) {
-  const labelPattern = labels.join("|");
-  const regex = new RegExp(
-    "^\\s*(?:" + labelPattern + ")\\s*[:：\\-]?\\s*(.*)$",
-    "i"
-  );
-
-  for (let i = 0; i < lines.length; i++) {
-    const match = lines[i].match(regex);
-    if (!match) continue;
-
-    let value = (match[1] || "").trim();
-    if (!value && lines[i + 1] && !looksLikeFrontLabel(lines[i + 1])) {
-      value = lines[i + 1].trim();
-    }
-    if (value) return cleanFrontValue(value);
-  }
-  return "";
-}
-
-function looksLikeFrontLabel(line) {
-  return /^(name|nom|cognome|surname|vorname|vornamen|pr[ée]nom|given names?|geburtsdatum|date of birth|date de naissance|data di nascita|heimatort|lieu d'origine|luogo d'origine|geschlecht|sexe|sesso|nationalit[äa]t|nationalit[ée]|nazionalit[àa]|ausweisnummer|document no|no du document|numero del documento|gültig bis|valid until|valable jusqu'au|scadenza)\b/i.test(line);
-}
-
-function cleanFrontValue(value) {
-  return String(value || "")
-    .replace(/^[\s:：\-]+|[\s:：\-]+$/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
-}
-
-function parseSwissIDFront(rawText) {
-  const lines = String(rawText || "")
-    .split(/\r?\n/)
-    .map(normalizeFrontLine)
-    .filter(Boolean);
-
-  const data = {
-    surname: extractLabeledValue(lines, [
-      "Name", "Nom", "Cognome", "Surname"
-    ]),
-    givenNames: extractLabeledValue(lines, [
-      "Vorname(?:n)?", "Pr[ée]nom(?:s)?", "Nome", "Given\\s+names?"
-    ]),
-    birthDate: extractLabeledValue(lines, [
-      "Geburtsdatum", "Date\\s+of\\s+birth", "Date\\s+de\\s+naissance",
-      "Data\\s+di\\s+nascita"
-    ]),
-    placeOfOrigin: extractLabeledValue(lines, [
-      "Heimatort", "Lieu\\s+d['’]origine", "Luogo\\s+d['’]origine",
-      "Place\\s+of\\s+origin"
-    ]),
-    sex: extractLabeledValue(lines, [
-      "Geschlecht", "Sexe", "Sesso", "Sex"
-    ]),
-    nationality: extractLabeledValue(lines, [
-      "Nationalit(?:ät|aet)", "Nationalit[ée]", "Nazionalit[àa]",
-      "Nationality"
-    ]),
-    documentNumber: extractLabeledValue(lines, [
-      "Ausweisnummer", "Document\\s+no\\.?", "No\\.?\\s+du\\s+document",
-      "Numero\\s+del\\s+documento"
-    ]),
-    expiryDate: extractLabeledValue(lines, [
-      "Gültig\\s+bis", "Valid\\s+until", "Valable\\s+jusqu['’]au",
-      "Scadenza"
-    ])
-  };
-
-  // Bei Datumsfeldern häufige OCR-Trennzeichen vereinheitlichen,
-  // aber keine Datumswerte erraten oder automatisch umdeuten.
-  for (const key of ["birthDate", "expiryDate"]) {
-    if (data[key]) data[key] = data[key].replace(/[.]/g, ".");
-  }
-
-  const found = Object.values(data).some(value => Boolean(value));
-  return found ? data : null;
-}
-
-function addFrontField(key, label, value) {
-  const wrapper = document.createElement("div");
-  wrapper.className = "front-field";
-
-  const labelEl = document.createElement("label");
-  labelEl.htmlFor = "front-" + key;
-  labelEl.textContent = label;
-
-  const input = document.createElement("input");
-  input.id = "front-" + key;
-  input.type = "text";
-  input.autocomplete = "off";
-  input.value = value || "";
-  input.placeholder = "Nicht erkannt";
-  input.addEventListener("input", () => {
-    if (!currentFront) currentFront = {};
-    currentFront[key] = input.value.trim();
-  });
-
-  wrapper.append(labelEl, input);
-  frontFields.append(wrapper);
-}
-
-function renderFront(data) {
-  frontFields.replaceChildren();
-
-  if (!data) {
-    frontStatus.textContent =
-      "Keine eindeutig zuordenbaren Angaben gefunden. Der erkannte Gesamttext bleibt unten verfügbar.";
-    currentFront = null;
-    return;
-  }
-
-  currentFront = {...data};
-  const fields = [
-    ["surname", "Familienname"],
-    ["givenNames", "Vorname(n)"],
-    ["birthDate", "Geburtsdatum"],
-    ["placeOfOrigin", "Heimatort"],
-    ["sex", "Geschlecht"],
-    ["nationality", "Nationalität"],
-    ["documentNumber", "Ausweisnummer"],
-    ["expiryDate", "Gültig bis"]
-  ];
-
-  fields.forEach(([key, label]) => addFrontField(key, label, data[key]));
-  frontStatus.textContent =
-    "Angaben aus dem OCR-Text übernommen. Bitte jedes Feld kontrollieren.";
-}
-
 async function recognizeMRZ(file, ocrWorker) {
   mrzStatus.className = "";
-  mrzStatus.textContent =
-    "MRZ-Bereich wird analysiert ...";
-
+  mrzStatus.textContent = "MRZ-Bereich wird zusätzlich analysiert ...";
   try {
     const mrzImage = await preprocessMRZ(file);
-
-    let candidate = null;
-
-    // Erster Durchlauf: zusammenhängender Textblock
     await ocrWorker.setParameters({
-      tessedit_char_whitelist:
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
-      tessedit_pageseg_mode:
-        Tesseract.PSM.SINGLE_BLOCK
+      tessedit_char_whitelist:"ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
+      tessedit_pageseg_mode:Tesseract.PSM.SINGLE_BLOCK
+    });
+    const response = await ocrWorker.recognize(mrzImage);
+    await ocrWorker.setParameters({
+      tessedit_char_whitelist:"",
+      tessedit_pageseg_mode:Tesseract.PSM.AUTO
     });
 
-    let response = await ocrWorker.recognize(mrzImage);
-
-    candidate = findMRZCandidate(
-      response.data.text || ""
-    );
-
-    // Zweiter Durchlauf: einzelne Textbereiche suchen
-    if (!candidate) {
-      mrzStatus.textContent =
-        "Zweiter Erkennungsversuch ...";
-
-      await ocrWorker.setParameters({
-        tessedit_char_whitelist:
-          "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<",
-        tessedit_pageseg_mode:
-          Tesseract.PSM.SPARSE_TEXT
-      });
-
-      response = await ocrWorker.recognize(mrzImage);
-
-      candidate = findMRZCandidate(
-        response.data.text || ""
-      );
-    }
-
-    // OCR-Einstellungen zurücksetzen
-    await ocrWorker.setParameters({
-      tessedit_char_whitelist:
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 .,;:!?'-()",
-      tessedit_pageseg_mode:
-        Tesseract.PSM.AUTO
-    });
-
+    const candidate = findMRZCandidate(response.data.text || "");
     if (!candidate) {
       currentMRZ = null;
       renderMRZ(null);
-
-      mrzStatus.textContent =
-        "Keine eindeutige MRZ gefunden. Bitte fotografiere den unteren Bereich des Ausweises oder Passes erneut.";
-
+      mrzStatus.textContent = "Keine eindeutige MRZ gefunden. Bitte den unteren Dokumentbereich scharf und vollständig fotografieren.";
       return null;
     }
 
-    currentMRZ = candidate.parsed;
-
-    renderMRZ(currentMRZ);
-
-    return currentMRZ;
-
+    const parsed = candidate.parsed || parseMRZ(candidate);
+    currentMRZ = parsed;
+    renderMRZ(parsed);
+    return parsed;
   } catch (error) {
     console.error("MRZ-Erkennung:", error);
-
     try {
       await ocrWorker.setParameters({
         tessedit_char_whitelist:"",
         tessedit_pageseg_mode:Tesseract.PSM.AUTO
       });
     } catch (_) {}
-
     currentMRZ = null;
     renderMRZ(null);
-
-    mrzStatus.textContent =
-      "MRZ-Erkennung fehlgeschlagen. Der normale Textscan wurde trotzdem ausgeführt.";
-
+    mrzStatus.textContent = "MRZ-Erkennung nicht möglich. Der normale Textscan wurde trotzdem ausgeführt.";
     return null;
   }
 }
@@ -1001,65 +705,25 @@ photo.addEventListener("change", async () => {
   result.value = "";
   currentScanId = null;
   currentMRZ = null;
-  currentFront = null;
   renderMRZ(null);
-  renderFront(null);
   setProgress(0);
 
   try {
     status("Foto wird optimiert ...");
+    const optimizedImage = await preprocessImage(file);
     const ocr = await getWorker();
 
-    // Durchlauf 1: Graustufenbild mit automatischer Seitenerkennung.
-    const grayImage = await preprocessImage(file, "gray");
-    status("Texterkennung – erster Durchlauf ...");
-    await ocr.setParameters({
-      tessedit_char_whitelist: "",
-      tessedit_pageseg_mode: Tesseract.PSM.AUTO,
-      preserve_interword_spaces: "1"
-    });
-    const first = await ocr.recognize(grayImage);
-
-    // Durchlauf 2: kontrastreiches Schwarz-Weiss-Bild und freie Textblöcke.
-    // Das hilft häufig bei kleiner Schrift und strukturierten Ausweiskarten.
-    status("Texterkennung – verbesserter Durchlauf ...");
-    const binaryImage = await preprocessImage(file, "binary");
-    await ocr.setParameters({
-      tessedit_char_whitelist: "",
-      tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
-      preserve_interword_spaces: "1"
-    });
-    const second = await ocr.recognize(binaryImage);
-
-    const firstText = (first.data.text || "").trim();
-    const secondText = (second.data.text || "").trim();
-    const firstConfidence = Number(first.data.confidence || 0);
-    const secondConfidence = Number(second.data.confidence || 0);
-
-    // Confidence ist nicht immer perfekt; bei ähnlicher Qualität bevorzugen
-    // wir das Ergebnis mit mehr erkanntem Inhalt.
-    const firstScore = firstConfidence + Math.min(firstText.length, 600) * 0.025;
-    const secondScore = secondConfidence + Math.min(secondText.length, 600) * 0.025;
-    const recognizedText = (secondScore > firstScore ? secondText : firstText).trim();
+    status("Gesamter Dokumenttext wird erkannt ...");
+    const response = await ocr.recognize(optimizedImage);
+    const recognizedText = response.data.text.trim();
     result.value = recognizedText;
-
-    // Vor der MRZ-Erkennung die allgemeinen OCR-Einstellungen zurücksetzen.
-    await ocr.setParameters({
-      tessedit_char_whitelist: "",
-      tessedit_pageseg_mode: Tesseract.PSM.AUTO
-    });
-
-    status("Angaben auf der Vorderseite werden gesucht ...");
-    const frontData = parseSwissIDFront(recognizedText);
-    currentFront = frontData;
-    renderFront(frontData);
 
     status("Zusätzliche MRZ-Erkennung läuft ...");
     const mrzData = await recognizeMRZ(file, ocr);
 
-    if (recognizedText || mrzData || frontData) {
+    if (recognizedText || mrzData) {
       status("Texterkennung abgeschlossen.");
-      await saveScan(recognizedText, null, mrzData, frontData);
+      await saveScan(recognizedText, null, mrzData);
       status("Text und MRZ-Ergebnis wurden gespeichert.");
       setProgress(100);
     } else {
@@ -1080,7 +744,7 @@ document.getElementById("save").onclick = async () => {
     return;
   }
   try {
-    await saveScan(result.value, currentScanId, currentMRZ, currentFront);
+    await saveScan(result.value, currentScanId, currentMRZ);
     status("Änderungen wurden gespeichert.");
   } catch (error) {
     console.error(error);
