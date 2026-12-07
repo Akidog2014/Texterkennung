@@ -85,6 +85,17 @@ textarea {
   margin-bottom:5px; text-transform:uppercase; letter-spacing:.04em;
 }
 .mrz-value { display:block; font-size:14px; font-weight:600; overflow-wrap:anywhere; }
+.front-field { min-width:0; }
+.front-field label {
+  display:block; color:#64748b; font-size:11px;
+  margin-bottom:5px; text-transform:uppercase; letter-spacing:.04em;
+}
+.front-field input {
+  width:100%; min-width:0; padding:11px;
+  border:1px solid #d5dce5; border-radius:10px;
+  background:#fbfcfe; color:#172337; font:14px -apple-system,sans-serif;
+}
+
 .check-ok { color:#15803d; }
 .check-bad { color:#b91c1c; }
 .hidden { display:none !important; }
@@ -106,8 +117,9 @@ footer { text-align:center; color:#94a3b8; padding:12px; font-size:12px; }
   <input id="photo" type="file" accept="image/*" capture="environment">
   <img id="preview" alt="Foto-Vorschau">
   <p class="small-note">
-    Nach der Aufnahme starten die normale Texterkennung und die zusätzliche MRZ-Erkennung automatisch.
-    Für die MRZ-Erkennung sollte der maschinenlesbare Bereich unten vollständig und scharf fotografiert sein.
+    Nach der Aufnahme starten die normale Texterkennung, die Erkennung der sichtbaren Angaben
+    und die zusätzliche MRZ-Erkennung automatisch. Für gute Ergebnisse das Dokument vollständig,
+    gerade und scharf fotografieren.
   </p>
 </section>
 
@@ -131,6 +143,16 @@ footer { text-align:center; color:#94a3b8; padding:12px; font-size:12px; }
   <p class="small-note">
     Die Prüfziffernkontrolle prüft die formale MRZ-Konsistenz. Sie bestätigt weder die Echtheit
     des Dokuments noch die Identität der Person.
+  </p>
+</section>
+
+<section class="panel" id="frontPanel">
+  <h3>🪪 Schweizer ID – Vorderseite</h3>
+  <p id="frontStatus" class="small-note">Noch keine Angaben von der Vorderseite erkannt.</p>
+  <div id="frontFields" class="mrz-grid"></div>
+  <p class="small-note">
+    Die Felder sind Vorschläge aus der Texterkennung. Bitte kontrolliere und korrigiere sie.
+    Die Erkennung bestätigt weder die Echtheit des Dokuments noch die Identität der Person.
   </p>
 </section>
 
@@ -167,11 +189,14 @@ const bar = document.getElementById("bar");
 const language = document.getElementById("language");
 const mrzStatus = document.getElementById("mrzStatus");
 const mrzFields = document.getElementById("mrzFields");
+const frontStatus = document.getElementById("frontStatus");
+const frontFields = document.getElementById("frontFields");
 
 let worker = null;
 let workerLanguage = "";
 let currentScanId = null;
 let currentMRZ = null;
+let currentFront = null;
 let previewURL = null;
 let busy = false;
 
@@ -194,7 +219,7 @@ function openDB() {
   });
 }
 
-async function saveScan(text, id = null, mrz = currentMRZ) {
+async function saveScan(text, id = null, mrz = currentMRZ, front = currentFront) {
   const db = await openDB();
   const tx = db.transaction("scans", "readwrite");
   const store = tx.objectStore("scans");
@@ -202,6 +227,7 @@ async function saveScan(text, id = null, mrz = currentMRZ) {
   const record = {
     text,
     mrz: mrz || null,
+    front: front || null,
     title:"Scan vom " + new Date().toLocaleDateString("de-CH"),
     date:new Date().toISOString()
   };
@@ -217,6 +243,7 @@ async function saveScan(text, id = null, mrz = currentMRZ) {
       record.title = oldRecord.title;
       record.date = oldRecord.date;
       if (mrz === undefined) record.mrz = oldRecord.mrz || null;
+      if (front === undefined) record.front = oldRecord.front || null;
     }
   }
 
@@ -274,7 +301,9 @@ async function loadHistory() {
       result.value = item.text || "";
       currentScanId = item.id;
       currentMRZ = item.mrz || null;
+      currentFront = item.front || null;
       renderMRZ(currentMRZ);
+      renderFront(currentFront);
       status("Scan geladen.");
       window.scrollTo({top:0, behavior:"smooth"});
     };
@@ -715,6 +744,148 @@ function renderMRZ(data) {
   addMRZField("Ablaufdatum", data.expiryDate);
 }
 
+
+/*
+ * Liest die normalen Textangaben einer Schweizer ID aus dem bereits
+ * erkannten OCR-Text. Die Feldzuordnung ist bewusst vorsichtig:
+ * Wenn keine passende Beschriftung gefunden wird, bleibt das Feld leer.
+ */
+function normalizeFrontLine(line) {
+  return String(line || "")
+    .replace(/\s+/g, " ")
+    .replace(/[|]/g, "I")
+    .trim();
+}
+
+function extractLabeledValue(lines, labels) {
+  const labelPattern = labels.join("|");
+  const regex = new RegExp(
+    "^\\s*(?:" + labelPattern + ")\\s*[:：\\-]?\\s*(.*)$",
+    "i"
+  );
+
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i].match(regex);
+    if (!match) continue;
+
+    let value = (match[1] || "").trim();
+    if (!value && lines[i + 1] && !looksLikeFrontLabel(lines[i + 1])) {
+      value = lines[i + 1].trim();
+    }
+    if (value) return cleanFrontValue(value);
+  }
+  return "";
+}
+
+function looksLikeFrontLabel(line) {
+  return /^(name|nom|cognome|surname|vorname|vornamen|pr[ée]nom|given names?|geburtsdatum|date of birth|date de naissance|data di nascita|heimatort|lieu d'origine|luogo d'origine|geschlecht|sexe|sesso|nationalit[äa]t|nationalit[ée]|nazionalit[àa]|ausweisnummer|document no|no du document|numero del documento|gültig bis|valid until|valable jusqu'au|scadenza)\b/i.test(line);
+}
+
+function cleanFrontValue(value) {
+  return String(value || "")
+    .replace(/^[\s:：\-]+|[\s:：\-]+$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function parseSwissIDFront(rawText) {
+  const lines = String(rawText || "")
+    .split(/\r?\n/)
+    .map(normalizeFrontLine)
+    .filter(Boolean);
+
+  const data = {
+    surname: extractLabeledValue(lines, [
+      "Name", "Nom", "Cognome", "Surname"
+    ]),
+    givenNames: extractLabeledValue(lines, [
+      "Vorname(?:n)?", "Pr[ée]nom(?:s)?", "Nome", "Given\\s+names?"
+    ]),
+    birthDate: extractLabeledValue(lines, [
+      "Geburtsdatum", "Date\\s+of\\s+birth", "Date\\s+de\\s+naissance",
+      "Data\\s+di\\s+nascita"
+    ]),
+    placeOfOrigin: extractLabeledValue(lines, [
+      "Heimatort", "Lieu\\s+d['’]origine", "Luogo\\s+d['’]origine",
+      "Place\\s+of\\s+origin"
+    ]),
+    sex: extractLabeledValue(lines, [
+      "Geschlecht", "Sexe", "Sesso", "Sex"
+    ]),
+    nationality: extractLabeledValue(lines, [
+      "Nationalit(?:ät|aet)", "Nationalit[ée]", "Nazionalit[àa]",
+      "Nationality"
+    ]),
+    documentNumber: extractLabeledValue(lines, [
+      "Ausweisnummer", "Document\\s+no\\.?", "No\\.?\\s+du\\s+document",
+      "Numero\\s+del\\s+documento"
+    ]),
+    expiryDate: extractLabeledValue(lines, [
+      "Gültig\\s+bis", "Valid\\s+until", "Valable\\s+jusqu['’]au",
+      "Scadenza"
+    ])
+  };
+
+  // Bei Datumsfeldern häufige OCR-Trennzeichen vereinheitlichen,
+  // aber keine Datumswerte erraten oder automatisch umdeuten.
+  for (const key of ["birthDate", "expiryDate"]) {
+    if (data[key]) data[key] = data[key].replace(/[.]/g, ".");
+  }
+
+  const found = Object.values(data).some(value => Boolean(value));
+  return found ? data : null;
+}
+
+function addFrontField(key, label, value) {
+  const wrapper = document.createElement("div");
+  wrapper.className = "front-field";
+
+  const labelEl = document.createElement("label");
+  labelEl.htmlFor = "front-" + key;
+  labelEl.textContent = label;
+
+  const input = document.createElement("input");
+  input.id = "front-" + key;
+  input.type = "text";
+  input.autocomplete = "off";
+  input.value = value || "";
+  input.placeholder = "Nicht erkannt";
+  input.addEventListener("input", () => {
+    if (!currentFront) currentFront = {};
+    currentFront[key] = input.value.trim();
+  });
+
+  wrapper.append(labelEl, input);
+  frontFields.append(wrapper);
+}
+
+function renderFront(data) {
+  frontFields.replaceChildren();
+
+  if (!data) {
+    frontStatus.textContent =
+      "Keine eindeutig zuordenbaren Angaben gefunden. Der erkannte Gesamttext bleibt unten verfügbar.";
+    currentFront = null;
+    return;
+  }
+
+  currentFront = {...data};
+  const fields = [
+    ["surname", "Familienname"],
+    ["givenNames", "Vorname(n)"],
+    ["birthDate", "Geburtsdatum"],
+    ["placeOfOrigin", "Heimatort"],
+    ["sex", "Geschlecht"],
+    ["nationality", "Nationalität"],
+    ["documentNumber", "Ausweisnummer"],
+    ["expiryDate", "Gültig bis"]
+  ];
+
+  fields.forEach(([key, label]) => addFrontField(key, label, data[key]));
+  frontStatus.textContent =
+    "Angaben aus dem OCR-Text übernommen. Bitte jedes Feld kontrollieren.";
+}
+
 async function recognizeMRZ(file, ocrWorker) {
   mrzStatus.className = "";
   mrzStatus.textContent =
@@ -821,7 +992,9 @@ photo.addEventListener("change", async () => {
   result.value = "";
   currentScanId = null;
   currentMRZ = null;
+  currentFront = null;
   renderMRZ(null);
+  renderFront(null);
   setProgress(0);
 
   try {
@@ -834,12 +1007,17 @@ photo.addEventListener("change", async () => {
     const recognizedText = response.data.text.trim();
     result.value = recognizedText;
 
+    status("Angaben auf der Vorderseite werden gesucht ...");
+    const frontData = parseSwissIDFront(recognizedText);
+    currentFront = frontData;
+    renderFront(frontData);
+
     status("Zusätzliche MRZ-Erkennung läuft ...");
     const mrzData = await recognizeMRZ(file, ocr);
 
-    if (recognizedText || mrzData) {
+    if (recognizedText || mrzData || frontData) {
       status("Texterkennung abgeschlossen.");
-      await saveScan(recognizedText, null, mrzData);
+      await saveScan(recognizedText, null, mrzData, frontData);
       status("Text und MRZ-Ergebnis wurden gespeichert.");
       setProgress(100);
     } else {
@@ -860,7 +1038,7 @@ document.getElementById("save").onclick = async () => {
     return;
   }
   try {
-    await saveScan(result.value, currentScanId, currentMRZ);
+    await saveScan(result.value, currentScanId, currentMRZ, currentFront);
     status("Änderungen wurden gespeichert.");
   } catch (error) {
     console.error(error);
