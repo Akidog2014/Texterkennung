@@ -391,27 +391,36 @@ async function getWorker() {
   return worker;
 }
 
-async function preprocessImage(file) {
+async function preprocessImage(file, mode = "gray") {
   const bitmap = await createImageBitmap(file);
-  const maxWidth = 2400;
-  const scale = Math.min(1, maxWidth / bitmap.width);
+
+  // Kleine Fotos werden vergrössert, grosse Bilder nicht unnötig verkleinert.
+  const longestSide = Math.max(bitmap.width, bitmap.height);
+  const scale = Math.min(2.5, Math.max(1, 3600 / longestSide));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(bitmap.width * scale));
   canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+
   const ctx = canvas.getContext("2d", {willReadFrequently:true});
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
   const pixels = imageData.data;
+
+  // Graustufen + moderate Kontrastanhebung. Der zweite Durchlauf nutzt
+  // zusätzlich eine Schwarz-Weiss-Version für kleine, kontrastarme Schrift.
   for (let i = 0; i < pixels.length; i += 4) {
     const gray = 0.299*pixels[i] + 0.587*pixels[i+1] + 0.114*pixels[i+2];
-    const adjusted = Math.max(0, Math.min(255, (gray - 128)*1.25 + 128));
+    let adjusted = Math.max(0, Math.min(255, (gray - 128) * 1.45 + 128));
+    if (mode === "binary") adjusted = adjusted < 168 ? 0 : 255;
     pixels[i] = adjusted;
     pixels[i+1] = adjusted;
     pixels[i+2] = adjusted;
   }
   ctx.putImageData(imageData, 0, 0);
-  bitmap.close();
   return canvas;
 }
 
@@ -999,13 +1008,46 @@ photo.addEventListener("change", async () => {
 
   try {
     status("Foto wird optimiert ...");
-    const optimizedImage = await preprocessImage(file);
     const ocr = await getWorker();
 
-    status("Gesamter Dokumenttext wird erkannt ...");
-    const response = await ocr.recognize(optimizedImage);
-    const recognizedText = response.data.text.trim();
+    // Durchlauf 1: Graustufenbild mit automatischer Seitenerkennung.
+    const grayImage = await preprocessImage(file, "gray");
+    status("Texterkennung – erster Durchlauf ...");
+    await ocr.setParameters({
+      tessedit_char_whitelist: "",
+      tessedit_pageseg_mode: Tesseract.PSM.AUTO,
+      preserve_interword_spaces: "1"
+    });
+    const first = await ocr.recognize(grayImage);
+
+    // Durchlauf 2: kontrastreiches Schwarz-Weiss-Bild und freie Textblöcke.
+    // Das hilft häufig bei kleiner Schrift und strukturierten Ausweiskarten.
+    status("Texterkennung – verbesserter Durchlauf ...");
+    const binaryImage = await preprocessImage(file, "binary");
+    await ocr.setParameters({
+      tessedit_char_whitelist: "",
+      tessedit_pageseg_mode: Tesseract.PSM.SPARSE_TEXT,
+      preserve_interword_spaces: "1"
+    });
+    const second = await ocr.recognize(binaryImage);
+
+    const firstText = (first.data.text || "").trim();
+    const secondText = (second.data.text || "").trim();
+    const firstConfidence = Number(first.data.confidence || 0);
+    const secondConfidence = Number(second.data.confidence || 0);
+
+    // Confidence ist nicht immer perfekt; bei ähnlicher Qualität bevorzugen
+    // wir das Ergebnis mit mehr erkanntem Inhalt.
+    const firstScore = firstConfidence + Math.min(firstText.length, 600) * 0.025;
+    const secondScore = secondConfidence + Math.min(secondText.length, 600) * 0.025;
+    const recognizedText = (secondScore > firstScore ? secondText : firstText).trim();
     result.value = recognizedText;
+
+    // Vor der MRZ-Erkennung die allgemeinen OCR-Einstellungen zurücksetzen.
+    await ocr.setParameters({
+      tessedit_char_whitelist: "",
+      tessedit_pageseg_mode: Tesseract.PSM.AUTO
+    });
 
     status("Angaben auf der Vorderseite werden gesucht ...");
     const frontData = parseSwissIDFront(recognizedText);
